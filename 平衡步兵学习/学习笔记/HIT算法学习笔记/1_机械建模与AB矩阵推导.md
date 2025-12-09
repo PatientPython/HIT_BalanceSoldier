@@ -59,12 +59,6 @@
 
 在 LQR 控制器计算出作用在**虚拟摆杆**上的期望力之后，我们需要将其转化为真实的电机力矩。
 
-### 1. 雅可比矩阵 (Jacobian)
-
-雅可比矩阵 $\boldsymbol{J}$ 描述了关节速度与末端速度的映射关系 $\dot{\boldsymbol{x}} = \boldsymbol{J} \dot{\boldsymbol{q}}$。
-根据**虚功原理**，它同时也描述了力与力矩的映射关系：
-$$ \boldsymbol{\tau} = \boldsymbol{J}^T \boldsymbol{F}_{cartesian} $$
-
 ### 2. 坐标与量纲变换
 
 LQR 输出的控制量是极坐标系下的推力 $F$ 和扭矩 $T_p$，而雅可比矩阵对应的是笛卡尔坐标系。因此需要进行变换：
@@ -148,5 +142,96 @@ $$ A = \frac{\partial f}{\partial X}\bigg|_{0}, \quad B = \frac{\partial f}{\par
 
 最终得到线性状态空间方程：
 $$ \dot{X} = A X + B u $$
+
+虽然在数学上，最直观的方法是先求出正运动学的解析解，即末端位置 $X$ 关于关节角度 $q$ 的函数 $X = f(q)$，然后直接求偏导 $J_{ij} = \frac{\partial x_i}{\partial q_j}$。但这种显式求导在现实运算中计算量较大。
+
+参考 `BalanceSoldier_5LianGan.m` 中的正运动学解算，为了得到虚拟摆杆的坐标，我们需要先解出膝关节角度 $\phi_2$。根据五连杆的几何关系，这通常涉及解一个形如 $A\sin x + B\cos x = C$ 的方程（万能公式法），其通解形式为：
+
+$$ \phi_2 = 2 \arctan\left( \frac{B \pm \sqrt{A^2 + B^2 - C^2}}{A + C} \right) $$
+
+其中 $A, B, C$ 均是主动关节角度 $\phi_1, \phi_4$ 的复杂三角函数组合。
+
+若要计算雅可比矩阵，就需要对上述带有 $\arctan$ 和 $\sqrt{}$ 的式子求导。
+
+* **反三角函数求导**：$\frac{d}{dx}\arctan(u) = \frac{u'}{1+u^2}$
+* **根号求导**：$\frac{d}{dx}\sqrt{u} = \frac{u'}{2\sqrt{u}}$
+
+这在工程实现中会带来严重问题：
+
+1. **符号膨胀**：导数项极其复杂，包含多层嵌套的分式，经过化简后表达式长度可能达到数千字符。
+2. **奇点问题**：当根号内接近 0 或分母接近 0 时（对应机构奇异位形），反三角函数的导数趋近无穷，导致数值计算极不稳定。
+3. **计算效率**：实时控制中难以负担如此复杂的非线性函数计算。
+
+#### 隐式微分 (Implicit Differentiation)
+
+为了避免上述问题，工程上采用**速度约束法**。我们不直接对“位置”求导，而是对“几何约束方程”求导。这种方法利用了隐函数求导的原理，将非线性求导转化为线性方程组求解。
+
+**步骤 1：建立闭链几何约束方程**
+
+五连杆机构是一个闭链结构。对于左右两条腿链（基座$\to$主动臂$\to$从动臂$\to$末端），其末端点（或中间连接点）的坐标必须相等。
+在 `BalanceSoldier_VMC.m` 中，我们利用了 **B点（左膝）** 和 **D点（右膝）** 通过连杆连接到同一点 **C点（末端）** 的几何关系。
+
+代码中的约束方程 `equ1_1`：
+
+```matlab
+equ1_1 = [ ...
+    xB0 + l_2*cos(phi_2) == xD0 + l_3*cos(phi_3), ...
+    yB0 + l_2*sin(phi_2) == yD0 + l_3*sin(phi_3), ...
+];
+```
+
+**数学表达**：
+$$
+\begin{cases}
+x_B + l_2 \cos(\phi_2) = x_D + l_3 \cos(\phi_3) \\
+y_B + l_2 \sin(\phi_2) = y_D + l_3 \sin(\phi_3)
+\end{cases}
+$$
+其中 $(x_B, y_B)$ 和 $(x_D, y_D)$ 是主动臂末端坐标，仅由 $\phi_1, \phi_4$ 决定。
+
+**步骤 2：对时间求导 (隐式微分)**
+
+直接对上述方程两边对时间 $t$ 求导。注意 $\frac{d}{dt}\cos(\phi(t)) = -\sin(\phi)\dot{\phi}$。这一步只涉及基本的三角函数，完全没有反三角函数。
+
+代码操作：`equ2_7 = diff(equ1_1, t);`
+
+**数学表达**：
+$$
+\begin{cases}
+\dot{x}_B - l_2 \sin(\phi_2)\dot{\phi}_2 = \dot{x}_D - l_3 \sin(\phi_3)\dot{\phi}_3 \\
+\dot{y}_B + l_2 \cos(\phi_2)\dot{\phi}_2 = \dot{y}_D + l_3 \cos(\phi_3)\dot{\phi}_3
+\end{cases}
+$$
+这是一个关于未知数 $\dot{\phi}_2, \dot{\phi}_3$ 的**线性方程组**。
+
+**步骤 3：求解被动关节角速度**
+
+代码操作：`[phi_dot_2, phi_dot_3] = solve(equ2_7, ...)`
+
+我们可以很容易地解出 $\dot{\phi}_2$ 和 $\dot{\phi}_3$ 关于主动关节速度 $\dot{\phi}_1, \dot{\phi}_4$ 的线性表达式：
+$$ \dot{\phi}_2 = k_1 \dot{\phi}_1 + k_2 \dot{\phi}_4 $$
+
+**步骤 4：代入末端速度公式**
+
+末端 C 点的坐标公式为：
+$$ x_C = x_B + l_2 \cos(\phi_2) $$
+对其求导：
+$$ \dot{x}_C = \dot{x}_B - l_2 \sin(\phi_2)\dot{\phi}_2 $$
+将步骤 3 得到的 $\dot{\phi}_2$ 代入，即可得到 $\dot{x}_C$ 关于 $\dot{\phi}_1, \dot{\phi}_4$ 的表达式。
+
+代码操作：
+
+```matlab
+xC_dot = diff(xC, t);
+xC_dot = subs(xC_dot, diff(phi_2,t), phi_dot_2);
+```
+
+**步骤 5：提取雅可比矩阵**
+
+整理得到 $\dot{\boldsymbol{x}} = \boldsymbol{J} \dot{\boldsymbol{q}}$。
+
+代码操作：`J = jacobian(x_dot, q_dot);`
+
+> **总结**：这种方法巧妙地绕过了复杂的反三角函数求导，是计算闭链机构雅可比矩阵的标准工程方法。它不仅计算速度快，而且数值稳定性更好。
 
 此 $A, B$ 矩阵即为 LQR 算法 $K = \text{lqr}(A, B, Q, R)$ 的输入。
