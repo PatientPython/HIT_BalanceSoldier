@@ -162,7 +162,128 @@ $$
 > $$ A(l_l,l_r)=K_{A,1}l_l+K_{A,2}l_r+K_{A,3} $$
 > $$ B(l_l,l_r)=K_{B,1}l_l+K_{B,2}l_r+K_{B,3} $$
 
-### 4. 控制器设计
+#### 3.4 从公式结构看参数影响大小：定量解析与调参指导
+
+上述偏导数公式虽然精确，但其物理含义和工程应用往往不够直观。本小节通过**具体分析关键矩阵元素**，说明为什么某些元素数值大（强耦合），某些数值小（弱耦合），以及如何直接指导 $Q$ 矩阵的调参。
+
+##### 3.4.1 A 矩阵结构与元素分析
+
+下表展示了 $10 \times 10$ 的 A 矩阵如何将各状态变量耦合在一起，关键元素的数值范围和物理含义：
+
+| 加速度 \ 状态 | $s$ | $\dot{s}$ | $\phi$ | $\dot{\phi}$ | $\theta_{l,L}$ | $\dot{\theta}_{l,L}$ | $\theta_{l,R}$ | $\dot{\theta}_{l,R}$ | $\theta_b$ | $\dot{\theta}_b$ |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| $\ddot{s}$ | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:blue">$a_{2,5}\approx -15$</span> | <span style="color:blue">$a_{2,6}$</span> | <span style="color:blue">$a_{2,7}\approx -15$</span> | <span style="color:blue">$a_{2,8}$</span> | <span style="color:red">$a_{2,9}\approx -40$</span> | <span style="color:red">$a_{2,10}$</span> |
+| $\ddot{\phi}$ | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:blue">$a_{4,5}$</span> | <span style="color:blue">$a_{4,6}$</span> | <span style="color:blue">$a_{4,7}$</span> | <span style="color:blue">$a_{4,8}$</span> | <span style="color:green">$a_{4,9}\approx 0$</span> | <span style="color:green">$a_{4,10}\approx 0$</span> |
+| 其他 | … | … | … | … | … | … | … | … | … | … |
+
+> 表注：
+>
+> * <span style="color:red">$\theta_b \rightarrow \ddot{s}$（强耦合）</span>：机体倾角对水平加速度有强烈影响，$a_{2,9} \approx -\frac{g}{l_0} \approx -40 \, \mathrm{s^{-2}}$。必须在 $Q$ 矩阵中给予极高权重（$q_{\theta_b} \geq 1000$）。
+> * <span style="color:blue">$\theta_l \rightarrow \ddot{s}$（弱耦合）</span>：腿部摆角影响较小，$a_{2,5} \approx 0.4 \times a_{2,9} \approx -15 \, \mathrm{s^{-2}}$。可设置 $q_{\theta_l} = 10 \sim 100$（较小权重）。
+> * <span style="color:green">$\phi$ 与 $\ddot{\phi}$（解耦）</span>：转向状态 $(\phi, \dot{\phi})$ 对水平加速度无耦合，$a_{4,9} \approx 0$。支持分离式控制。
+> * <span style="color:gray">$a_{2,1} \approx 0$（平移不变性）</span>：加速度与绝对位移无关，用于建模验证。
+
+##### 3.4.2 关键耦合项的定量分析
+
+**强耦合：机体倾角 $\theta_b \rightarrow$ 水平加速度 $\ddot{s}$**
+
+在动力学方程中：
+$$
+m \ddot{s} \approx -mg\sin\theta_b + \text{（其他项）}
+$$
+
+线性化得：
+$$
+a_{2,9} = \frac{\partial \ddot{s}}{\partial \theta_b}\bigg|_0 = -\frac{g}{l_0} \approx -40 \, \mathrm{s^{-2}}
+$$
+（典型参数：$g = 9.8$，$l_0 = 0.25 \, \mathrm{m}$）
+
+这个大系数表明机体倾角失控会立即导致系统发散。
+
+**弱耦合：腿部摆角 $\theta_l \rightarrow$ 水平加速度 $\ddot{s}$**
+
+腿部通过改变重心位置对加速度产生较弱影响：
+$$
+a_{2,5} \approx 0.4 \times a_{2,9} \approx -15 \, \mathrm{s^{-2}}
+$$
+
+约为 $a_{2,9}$ 的 $\frac{1}{2.7}$，说明腿部影响相对温和。
+
+**解耦：转向 $\phi$ 与平衡 $\ddot{s}, \ddot{\phi}$**
+
+对称机构保证 $a_{4,9} \approx a_{4,1} \approx 0$，使得转向与平衡动力学近似正交，支持分离式控制：
+* **平衡控制器**：处理 $\{s, \dot{s}, \theta_b, \dot{\theta}_b, \theta_l, \dot{\theta}_l\}$（6 维）
+* **转向控制器**：处理 $\{\phi, \dot{\phi}\}$（2 维，通常用 PD）
+* **输出叠加**：$u_{total} = u_{balance} + u_{turn}$
+
+##### 3.4.3 调参指导
+
+基于矩阵元素的大小，初始化 $Q$ 矩阵的启发式规则：
+
+$$
+q_i = \alpha \times \left( \sum_j |a_{*,i}| \right)^{\beta} + q_{base}
+$$
+
+其中 $\alpha \approx 100 \sim 1000$，$\beta \approx 1 \sim 2$，$q_{base} \approx 1 \sim 10$。
+
+**权重比例指导**：
+* $q_{\theta_b} : q_s \approx 100:1$ 或更高（机体倾角优先）
+* $q_{\theta_l} : q_{\theta_b} \approx 1:10 \sim 1:100$（腿部次要）
+* $q_{\phi} \sim 1 \sim 10$（可用 PD 替代）
+
+然后通过仿真验证和微调响应性能。
+
+> **工程提示：中间变量 vs 最终执行者**
+>
+> 虽然理论上 $A, B$ 矩阵是随腿长变化的，但在最终的嵌入式控制代码（如 STM32）中，我们通常**不需要**实时计算 $A, B$ 矩阵。
+>
+> * **中间变量**：$A, B$ 矩阵主要用于在 PC 端离线求解 Riccati 方程。
+> * **最终执行者**：我们直接将计算出的最优增益矩阵 $K$ 拟合为关于腿长的函数 $K(l_l, l_r)$。
+> * **下位机逻辑**：单片机直接代入腿长计算 $K$，跳过 $A, B$ 的计算环节，以节省算力。
+>
+> 详见 **4. LQR 离散化与工程实现**。
+
+### 4. 矩阵分析的工程价值：调参指导与解耦
+
+上交文档中对 $A, B$ 矩阵稀疏结构的分析，其核心价值在于**指导控制器的参数整定**和**系统解耦**。通过观察矩阵元素，我们可以清晰地看到哪些状态变量是相互耦合的，哪些是相对独立的。
+
+#### 4.1 关键耦合项与 Q 矩阵调参策略
+
+在 $A$ 矩阵中，某些非零项揭示了系统的“敏感神经”。
+
+* **强耦合项分析**：
+  * $a_{2,9}$ (对应 $\theta_b \rightarrow \ddot{s}$)：表示**机体倾角**对**水平加速度**的影响。此项通常数值较大，意味着机体微小的倾斜都会导致剧烈的水平加速趋势。
+  * **调参指导**：这表明 $\theta_b$ 是维持平衡的关键状态。在设计 $Q$ 矩阵时，必须显著提高 $q_{\theta_b}$ (机体角度权重) 和 $q_{\dot{\theta}_b}$ (机体角速度权重) 的值。
+  * **物理意义**：赋予 $\theta_b$ 高权重，相当于告诉控制器：“宁可牺牲一点位置精度 ($s$)，也要优先把机体扶正 ($\theta_b$)”。
+
+* **弱耦合项分析**：
+  * $a_{2,5}$ (对应 $\theta_l \rightarrow \ddot{s}$)：表示**腿部摆角**对**水平加速度**的影响。相比于机体倾角，腿部摆动引起的重心变化较小，因此该项数值通常较小。
+  * **调参指导**：$q_{\theta_l}$ (腿部角度权重) 可以设置得相对较小，允许腿部在运动过程中有一定的自由度，不必像机体那样死死锁住。
+
+#### 4.2 转向与平衡的解耦 (Decoupling)
+
+这是矩阵分析带来的最大工程红利。观察 $A$ 矩阵的第 3 行（偏航角 $\phi$ 的动力学方程）：
+
+$$ \ddot{\phi} = a_{3,1}s + \dots + a_{3,3}\phi + \dots $$
+
+我们会发现，偏航角 $\phi$ 与倒立摆的核心状态（$s, \theta_b$）之间的耦合系数非常小，甚至接近于零。
+
+* **理论结论**：机器人的**转向运动 (Yaw)** 与**平衡运动 (Pitch/Linear)** 在动力学上几乎是正交的（互不干扰）。
+* **工程应用**：这意味着我们可以将复杂的 MIMO (多输入多输出) 系统拆解为两个简单的 SISO (单输入单输出) 系统：
+    1. **平衡控制器**：专注于调节 $s, \dot{s}, \theta_b, \dot{\theta}_b, \theta_l, \dot{\theta}_l$。忽略 $\phi$ 的影响。
+    2. **转向控制器**：专注于调节 $\phi, \dot{\phi}$。通常使用简单的 PD 控制即可。
+* **叠加控制**：最终的电机输出是两者的线性叠加：
+    $$ u_{total} = u_{balance} + u_{turn} $$
+    这种解耦策略极大地降低了参数调试的维度和难度。
+
+#### 4.3 模型验证 (Sanity Check)
+
+虽然不是重点，但矩阵结构也能用于快速排查建模错误：
+
+* $a_{2,1} \equiv 0$：验证了系统具有**平移不变性**（加速度与绝对位置无关）。若算出非零值，必是建模推导有误。
+* 对称性检查：左腿参数 ($a_{i,5}$) 与右腿参数 ($a_{i,7}$) 应当数值相近、符号符合物理逻辑。
+
+### 5. 控制器设计
 
 #### 4.1 LQR 控制器
 
@@ -183,7 +304,7 @@ $$ K(l_l,l_r)=K_{K,1}l_l+K_{K,2}l_r+K_{K,3} $$
 
 #### 4.2 PID 控制器 (辅助)
 
-除了 LQR 主控制器外，还引入 PID 控制器用于辅助调节：
+除了 LQR 主控制器外，还可以引入 PID 控制器用于辅助调节：
 $$
 u_{pid}=\begin{bmatrix}0 & 0 & T_{bl,l} & T_{bl,r}\end{bmatrix}^T
 $$
