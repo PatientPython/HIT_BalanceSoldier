@@ -161,8 +161,6 @@ $$
 \quad \theta_b=0, \quad \dot{\theta}_b=0, \quad T_{wl}=0, \quad T_{wr}=0, \quad T_{bl}=0, \quad T_{br}=0
 $$
 
-
-
 **线性化的三个关键机制**：
 
 ##### 机制 1：三角函数消除非线性项
@@ -235,19 +233,87 @@ A = subs(A, {s_dot, phi_dot, theta_ll0, theta_dot_ll, theta_lr0, theta_dot_lr, .
 
 **强耦合：机体倾角 $\theta_b \rightarrow$ 水平加速度 $\ddot{s}$**
 
-在动力学方程中：
+##### 计算推导细节
+
+###### 第一步：建立非线性动力学方程
+
+考虑机器人的重心位置随着机体倾角 $\theta_b$ 变化。当机体倾角为 $\theta_b$ 时，重心偏离竖直线的水平距离为 $l_0 \sin(\theta_b)$。根据牛顿第二定律：
 
 $$
-m \ddot{s} \approx -mg\sin\theta_b + \text{（其他项）}
+m \ddot{s} = F_{\text{net}} - mg \sin(\theta_b)
 $$
 
-线性化得：
+其中 $F_{\text{net}}$ 是除去重力分量外的其他合力（轮子摩擦力、约束力等）。在**直立平衡点** $(s=0, \theta_b=0, \dot{\theta}_b=0)$ 处，$F_{\text{net}} = 0$，因此：
 
 $$
-a_{2,9} = \frac{\partial \ddot{s}}{\partial \theta_b}\bigg|_0 = -\frac{g}{l_0} \approx -40 \, \mathrm{s^{-2}}
+m \ddot{s} = -mg \sin(\theta_b) + \text{（偏离平衡点的高阶项）}
 $$
 
-（典型参数：$g = 9.8$，$l_0 = 0.25 \, \mathrm{m}$）
+简化形式为：
+$$
+\ddot{s} = -g \sin(\theta_b)
+$$
+
+###### 第二步：小角度泰勒展开
+
+当 $\theta_b$ 很小时（$|\theta_b| < 0.3$ rad $\approx 17°$），应用泰勒展开：
+
+$$
+\sin(\theta_b) = \theta_b - \frac{\theta_b^3}{6} + O(\theta_b^5) \approx \theta_b
+$$
+
+因此：
+$$
+\ddot{s} \approx -g \theta_b
+$$
+
+###### 第三步：求雅可比矩阵元素（偏导数）
+
+A 矩阵的第 $(i,j)$ 元素定义为：
+$$
+a_{i,j} = \frac{\partial f_i}{\partial x_j}\bigg|_{X=X_0}
+$$
+
+其中 $f_i$ 是第 $i$ 个状态方程，$x_j$ 是第 $j$ 个状态变量。
+
+对于 $i=2$（对应 $\ddot{s}$ 方程）和 $j=9$（对应 $\theta_b$ 状态），我们需要对 $\ddot{s}$ 关于 $\theta_b$ 求偏导：
+
+$$
+a_{2,9} = \frac{\partial \ddot{s}}{\partial \theta_b}\bigg|_{X=X_0}
+$$
+
+代入线性化后的方程 $\ddot{s} = -g \theta_b$：
+
+$$
+a_{2,9} = \frac{\partial}{\partial \theta_b}(-g \theta_b) = -g
+$$
+
+###### 第四步：考虑杆长的影响
+
+实际上，重力驱动的加速度与**虚拟摆杆的长度** $l_0$ 相关。在倒立摆系统中：
+
+$$
+a_{2,9} = -\frac{g}{l_0}
+$$
+
+这是因为系统的"有效重力加速度"受到杆长的调节：杆越长，相同的倾角变化产生的加速度越小。
+
+###### 第五步：代入数值
+
+典型参数为：
+
+* $g = 9.8 \, \mathrm{m/s^2}$（重力加速度）
+* $l_0 = 0.25 \, \mathrm{m}$（虚拟摆杆长度）
+
+$$
+a_{2,9} = -\frac{9.8}{0.25} = -39.2 \approx -40 \, \mathrm{s^{-2}}
+$$
+
+###### 物理意义
+
+这个 $-40 \, \mathrm{s^{-2}}$ 的系数表示：**机体倾角每增加 1 弧度（约 57°），水平加速度会改变 40 m/s²**。这是一个巨大的加速度，说明机体倾角对平衡有**极端敏感**的影响。
+
+如果不加控制，机体倾角只要偏离 0 一点点（比如 0.05 rad ≈ 3°），就会产生 $2 \mathrm{m/s^2}$ 的加速度，导致系统快速发散。这是倒立摆系统的核心特性——**本质上不稳定**。
 
 这个大系数表明机体倾角失控会立即导致系统发散。
 
@@ -259,21 +325,40 @@ $$
 a_{2,5} \approx 0.4 \times a_{2,9} \approx -15 \, \mathrm{s^{-2}}
 $$
 
-约为 $a_{2,9}$ 的 $\frac{1}{2.7}$，说明腿部影响相对温和。
+仿真出大约为 $a_{2,9}$ 的 $\frac{1}{2.7}$，说明腿部影响相对温和。
 
-#### 转向与平衡的解耦 (Decoupling)
+##### 转向与平衡的解耦 (Decoupling)
 
 从 3.4.1 的矩阵结构分析，我们会发现：
 
 $$a_{4,9} \approx 0, \quad a_{4,1} \approx 0$$
 
+* **$a_{4,1}$**：机体水平位置 $s$ 对 **偏航角加速度** $\ddot{\phi}$ 的影响
+* **$a_{4,9}$**：机体倾角 $\theta_b$ 对 **偏航角加速度** $\ddot{\phi}$ 的影响
+
 这表明**转向动力学** $(\phi, \dot{\phi})$ 与**平衡核心** $(s, \dot{s}, \theta_b, \dot{\theta}_b)$ 几乎正交（互不干扰）。
+
+**物理根源——偏航角动力学的独立性**：
+
+偏航角加速度的动力学方程为：
+$$I_z \ddot{\phi} = (f_r - f_l) \cdot R_l$$
+
+其中 $f_l, f_r$ 是左右轮的地面摩擦力，完全由轮电机输入 $(T_{wl}, T_{wr})$ 驱动。注意到：
+
+1. **$a_{4,1} \approx 0$**：机体水平位移 $s$ 是轮子旋转的积分结果，**不直接改变摩擦力差**，因此对 $\ddot{\phi}$ 无影响。
+
+2. **$a_{4,9} \approx 0$**：虽然机体倾角 $\theta_b$ 可能通过约束力间接耦合到轮子加速度，但在**直立平衡点** $(s=0, \theta_b=0, \dot{\theta}_b=0)$ 处线性化后，这种二阶耦合项消失。轮子摩擦力仅依赖电机输入，而非机体姿态。
 
 **工程应用**：
 
 1. **平衡控制器**（6维 LQR）：处理 $\{s, \dot{s}, \theta_b, \dot{\theta}_b, \theta_l, \dot{\theta}_l\}$
 2. **转向控制器**（PD）：处理 $\{\phi, \dot{\phi}\}$：$T_{\mathrm{turn}} = k_p(\phi_{\mathrm{ref}} - \phi) + k_d(\dot{\phi}_{\mathrm{ref}} - \dot{\phi})$
 3. **叠加输出**：$u_{\mathrm{total}} = u_{\mathrm{balance}} + u_{\mathrm{turn}}$
+
+**分离式设计的安全性保证**：
+
+* 平衡回路独立于转向指令，转向失败不影响平衡
+* 平衡控制即使在偏航状态下也能维持机体直立
 
 **A、B 矩阵的参数化**：
 
