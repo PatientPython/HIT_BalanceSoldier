@@ -95,7 +95,7 @@ $$ u = \begin{bmatrix} T_{wl} & T_{wr} & T_{bl} & T_{br} \end{bmatrix}^T $$
 
 ### 3. 线性化与 AB 矩阵
 
-系统的非线性方程 $\dot{X} = f(X, u)$ 极其复杂。为了使用 LQR 控制，我们需要在**直立静止平衡点** ($X=0, u=0$) 处进行线性化。
+系统的非线性方程 $\dot{X} = f(X, u)$ 极其复杂。为了使用 LQR 控制，我们需要在**直立静止平衡点**  处进行线性化。
 
 利用 MATLAB 的 `jacobian` 函数求解：
 $$ A = \frac{\partial f}{\partial X}\bigg|_{0}, \quad B = \frac{\partial f}{\partial u}\bigg|_{0} $$
@@ -142,60 +142,111 @@ b_{10,1}&b_{10,2}&b_{10,3}&b_{10,4} \\
 \end{bmatrix}
 $$
 
-#### 3.3 矩阵元素计算公式
+#### 3.3 线性化与小角度近似：从非线性到 A、B 常数矩阵
 
-矩阵中的元素 $a_{i,j}$ 和 $b_{i,j}$ 是通过对角加速度求偏导得到的：
+**核心问题**：隔离体法建立的 5 个动力学方程是**非线性的**（包含 $\sin\theta, \cos\theta, \dot{\theta}^2$ 等），无法形成常数矩阵 $A, B$。LQR 算法要求离线求解 Riccati 方程，因此必须在平衡点附近线性化。
+
+**平衡点定义**：系统的稳定直立平衡点为
+
+$$X_0 = [s_0, 0, \phi_0, 0, 0, 0, 0, 0, 0, 0]^T$$
+
+其中 $s_0, \phi_0$ 为任意常数（平移与旋转不变性），其余状态变量全为 0。
+
+**小角度近似的含义**：在平衡点处，将以下所有变量代入零值，同时应用 $\sin\theta \approx \theta$ 和 $\cos\theta \approx 1$ 的泰勒展开，从而这些参数值近似为零：
+$$
+\dot{s}=0, \quad \dot{\phi}=0, \quad \theta{l,L}=0, \quad \dot{\theta}{l,L}=0, \quad \theta{l,R}=0, \quad \dot{\theta}{l,R}=0
+$$
 
 $$
-a_{i,j}=\left\{\begin{array}{l}\frac{R_w}{2}\left(\frac{\partial\ddot\theta_{w,l}}{\partial{x}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{x}_j}\right) & (i=2) \\
-\frac{R_w}{2R_l}\left(-\frac{\partial\ddot\theta_{w,l}}{\partial{x}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{x}_j}\right)-\frac{l_l}{2R_l}\frac{\partial\ddot\theta_{l,l}}{\partial{x}_j}+\frac{l_r}{2R_l}\frac{\partial\ddot\theta_{l,r}}{\partial{x}_j} & (i=4) \\
-\frac{\partial\dot{x}_i}{\partial{x}_j} & (i=6,8,10)\end{array}\right.
+\quad \theta_b=0, \quad \dot{\theta}_b=0, \quad T_{wl}=0, \quad T_{wr}=0, \quad T_{bl}=0, \quad T_{br}=0
 $$
 
-$$
-b_{i,j}=\left\{\begin{array}{l}\frac{R_w}{2}\left(\frac{\partial\ddot\theta_{w,l}}{\partial{u}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{u}_j}\right) & (i=2) \\
-\frac{R_w}{2R_l}\left(-\frac{\partial\ddot\theta_{w,l}}{\partial{u}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{u}_j}\right)-\frac{l_l}{2R_l}\frac{\partial\ddot\theta_{l,l}}{\partial{u}_j}+\frac{l_r}{2R_l}\frac{\partial\ddot\theta_{l,r}}{\partial{u}_j} & (i=4) \\
-\frac{\partial\dot{x}_i}{\partial{u}_j} & (i=6,8,10)\end{array}\right.
-$$
 
-> **注意**：由于虚拟腿长 $L$ 是变化的，因此 $A, B$ 矩阵也是变化的。在工程实现中，我们将矩阵元素拟合为关于腿长的线性函数：
-> $$ A(l_l,l_r)=K_{A,1}l_l+K_{A,2}l_r+K_{A,3} $$
-> $$ B(l_l,l_r)=K_{B,1}l_l+K_{B,2}l_r+K_{B,3} $$
 
-#### 3.4 从公式结构看参数影响大小：定量解析与调参指导
+**线性化的三个关键机制**：
 
-上述偏导数公式虽然精确，但其物理含义和工程应用往往不够直观。本小节通过**具体分析关键矩阵元素**，说明为什么某些元素数值大（强耦合），某些数值小（弱耦合），以及如何直接指导 $Q$ 矩阵的调参。
+##### 机制 1：三角函数消除非线性项
 
-##### 3.4.1 A 矩阵结构与元素分析
+例如机体倾角方程中：
+$$I_b \ddot{\theta}_b = T_{bl} + T_{br} + F_{bs} l_c \cos(\theta_b) + F_{bh} l_c \sin(\theta_b)$$
 
-下表展示了 $10 \times 10$ 的 A 矩阵如何将各状态变量耦合在一起，关键元素的数值范围和物理含义：
+代入 $\theta_b = 0$：
+$$I_b \ddot{\theta}_b = 0 + 0 + F_{bs}|_{\theta_b=0} \cdot l_c \cdot 1 + F_{bh}|_{\theta_b=0} \cdot l_c \cdot \theta_b$$
 
-| 加速度 \ 状态 | $s$ | $\dot{s}$ | $\phi$ | $\dot{\phi}$ | $\theta_{l,L}$ | $\dot{\theta}_{l,L}$ | $\theta_{l,R}$ | $\dot{\theta}_{l,R}$ | $\theta_b$ | $\dot{\theta}_b$ |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| $\ddot{s}$ | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:blue">$a_{2,5}\approx -15$</span> | <span style="color:blue">$a_{2,6}$</span> | <span style="color:blue">$a_{2,7}\approx -15$</span> | <span style="color:blue">$a_{2,8}$</span> | <span style="color:red">$a_{2,9}\approx -40$</span> | <span style="color:red">$a_{2,10}$</span> |
-| $\ddot{\phi}$ | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:gray">$0$</span> | <span style="color:blue">$a_{4,5}$</span> | <span style="color:blue">$a_{4,6}$</span> | <span style="color:blue">$a_{4,7}$</span> | <span style="color:blue">$a_{4,8}$</span> | <span style="color:green">$a_{4,9}\approx 0$</span> | <span style="color:green">$a_{4,10}\approx 0$</span> |
-| 其他 | … | … | … | … | … | … | … | … | … | … |
+结果：$\sin(\theta_b) \to \theta_b$ 使方程对 $\theta_b$ 线性化，$\cos(\theta_b) \to 1$ 使系数简化为常数。
 
-> 表注：
->
-> * <span style="color:red">$\theta_b \rightarrow \ddot{s}$（强耦合）</span>：机体倾角对水平加速度有强烈影响，$a_{2,9} \approx -\frac{g}{l_0} \approx -40 \, \mathrm{s^{-2}}$。必须在 $Q$ 矩阵中给予极高权重（$q_{\theta_b} \geq 1000$）。
-> * <span style="color:blue">$\theta_l \rightarrow \ddot{s}$（弱耦合）</span>：腿部摆角影响较小，$a_{2,5} \approx 0.4 \times a_{2,9} \approx -15 \, \mathrm{s^{-2}}$。可设置 $q_{\theta_l} = 10 \sim 100$（较小权重）。
-> * <span style="color:green">$\phi$ 与 $\ddot{\phi}$（解耦）</span>：转向状态 $(\phi, \dot{\phi})$ 对水平加速度无耦合，$a_{4,9} \approx 0$。支持分离式控制。
-> * <span style="color:gray">$a_{2,1} \approx 0$（平移不变性）</span>：加速度与绝对位移无关，用于建模验证。
+##### 机制 2：速度为零消除二阶耦合项
 
-##### 3.4.2 关键耦合项的定量分析
+例如加速度方程中的速度乘积项 $\dot{s} \cdot \dot{\theta}_l$，代入 $\dot{s}=0$ 后完全消失。同样，$\dot{\theta}^2$ 项在 $\dot{\theta}=0$ 时自动消失。
+
+##### 机制 3：控制输入为零固定线性化点
+
+代入 $T_w=0, T_b=0$ 保证了 A、B 矩阵在平衡点处的偏导评估一致，使其成为常数矩阵。
+
+**MATLAB 代码实现**（`BalanceSoldier_LQR_ABMatrix.m` 第 294-302 行）：
+
+```matlab
+A = subs(A, {s_dot, phi_dot, theta_ll0, theta_dot_ll, theta_lr0, theta_dot_lr, ...
+             theta_b0, theta_dot_b, T_wl, T_wr, T_bl, T_br}, ...
+            {0,0,0,0,0,0,0,0,0,0,0,0});
+```
+
+**`subs` 的作用**：符号引擎自动化简
+
+* $0 \times (\text{expr}) \to 0$
+* $\sin(0) \to 0$, $\cos(0) \to 1$
+* 化简后的 $A$ 和 $B$ 仅依赖腿长参数，成为真正的常数矩阵
+
+**有效范围**：$|\theta_l|, |\theta_b|, |\phi| < 0.3 \, \mathrm{rad} \approx 17°$
+
+#### 3.4 完整的 A 矩阵结构与耦合分析
+
+| **行号** | **状态微分** | **$s$** | **$\dot{s}$** | **$\phi$** | **$\dot{\phi}$** | **$\theta_{l,L}$** | **$\dot{\theta}_{l,L}$** | **$\theta_{l,R}$** | **$\dot{\theta}_{l,R}$** | **$\theta_b$** | **$\dot{\theta}_b$** |
+| :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1** | **$\dot{s}$** | $0$ | $1$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ |
+| **2** | **$\ddot{s}$** | $0$ | $0$ | $0$ | $0$ | $a_{2,5}$ | $a_{2,6}$ | $a_{2,7}$ | $a_{2,8}$ | $a_{2,9}$ | $a_{2,10}$ |
+| **3** | **$\dot{\phi}$** | $0$ | $0$ | $0$ | $1$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ |
+| **4** | **$\ddot{\phi}$** | $0$ | $0$ | $0$ | $0$ | $a_{4,5}$ | $a_{4,6}$ | $a_{4,7}$ | $a_{4,8}$ | $a_{4,9}$ | $a_{4,10}$ |
+| **5** | **$\dot{\theta}_{l,L}$** | $0$ | $0$ | $0$ | $0$ | $0$ | $1$ | $0$ | $0$ | $0$ | $0$ |
+| **6** | **$\ddot{\theta}_{l,L}$** | $a_{6,1}$ | $0$ | $a_{6,3}$ | $0$ | $a_{6,5}$ | $a_{6,6}$ | $a_{6,7}$ | $a_{6,8}$ | $a_{6,9}$ | $a_{6,10}$ |
+| **7** | **$\dot{\theta}_{l,R}$** | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $1$ | $0$ | $0$ |
+| **8** | **$\ddot{\theta}_{l,R}$** | $a_{8,1}$ | $0$ | $a_{8,3}$ | $0$ | $a_{8,5}$ | $a_{8,6}$ | $a_{8,7}$ | $a_{8,8}$ | $a_{8,9}$ | $a_{8,10}$ |
+| **9** | **$\dot{\theta}_b$** | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $0$ | $1$ |
+| **10** | **$\ddot{\theta}_b$** | $a_{10,1}$ | $0$ | $a_{10,3}$ | $0$ | $a_{10,5}$ | $a_{10,6}$ | $a_{10,7}$ | $a_{10,8}$ | $a_{10,9}$ | $a_{10,10}$ |
+
+**矩阵的非零模式与物理含义**：
+
+| 行号 | 动力学方程 | 特征 | 关键系数 | 物理含义 |
+| :---: | :--- | :--- | :--- | :--- |
+| **1, 3, 5, 7, 9** | 速度定义 | 单位向量 | $a_{i,i+1}=1$ | 纯运动学：$\dot{x}_i = x_{i+1}$ |
+| **2** | 水平加速度 | 稀疏 | $a_{2,5/7}\approx -15$, $a_{2,9}\approx -40$ | **倒立摆核心**：腿/机体倾角驱动水平加速 |
+| **4** | 偏航加速度 | 稀疏 | $a_{4,5/7}\neq 0$, $a_{4,9}\approx 0$ | **解耦**：腿驱动转向，机体无影响 |
+| **6, 8** | 腿部加速度 | 密集 | 广泛非零 | **反作用**：位移、转向、机体反过来驱动腿 |
+| **10** | 机体加速度 | 中等 | $a_{10,5/7}$, $a_{10,9}$ | **枢纽**：腿部摆动改变机体姿态 |
+
+**关键耦合项的定量关系**：
+
+| 耦合类型 | 系数 | 数值范围 | 物理含义 | Q 矩阵调参 |
+| :--- | :--- | :--- | :--- | :--- |
+| **强耦合** | $a_{2,9}$ | $\approx -40 \, \mathrm{s^{-2}}$ | 机体倾角对水平加速的强影响（倒立摆本质） | $q_{\theta_b} \geq 1000$ |
+| **中耦合** | $a_{2,5}, a_{2,7}$ | $\approx -15 \, \mathrm{s^{-2}}$ | 腿部倾角对加速的影响约为机体的 $1/2.7$ | $q_{\theta_l} = 10 \sim 100$ |
+| **解耦** | $a_{4,9}$ | $\approx 0$ | 转向与平衡几乎独立 | 分离式控制 |
+| **不变性** | $a_{2,1}$ | $\equiv 0$ | 加速度与绝对位移无关（建模验证） | 调试检验 |
 
 **强耦合：机体倾角 $\theta_b \rightarrow$ 水平加速度 $\ddot{s}$**
 
 在动力学方程中：
+
 $$
 m \ddot{s} \approx -mg\sin\theta_b + \text{（其他项）}
 $$
 
 线性化得：
+
 $$
 a_{2,9} = \frac{\partial \ddot{s}}{\partial \theta_b}\bigg|_0 = -\frac{g}{l_0} \approx -40 \, \mathrm{s^{-2}}
 $$
+
 （典型参数：$g = 9.8$，$l_0 = 0.25 \, \mathrm{m}$）
 
 这个大系数表明机体倾角失控会立即导致系统发散。
@@ -203,125 +254,90 @@ $$
 **弱耦合：腿部摆角 $\theta_l \rightarrow$ 水平加速度 $\ddot{s}$**
 
 腿部通过改变重心位置对加速度产生较弱影响：
+
 $$
 a_{2,5} \approx 0.4 \times a_{2,9} \approx -15 \, \mathrm{s^{-2}}
 $$
 
 约为 $a_{2,9}$ 的 $\frac{1}{2.7}$，说明腿部影响相对温和。
 
-**解耦：转向 $\phi$ 与平衡 $\ddot{s}, \ddot{\phi}$**
+#### 转向与平衡的解耦 (Decoupling)
 
-对称机构保证 $a_{4,9} \approx a_{4,1} \approx 0$，使得转向与平衡动力学近似正交，支持分离式控制：
-* **平衡控制器**：处理 $\{s, \dot{s}, \theta_b, \dot{\theta}_b, \theta_l, \dot{\theta}_l\}$（6 维）
-* **转向控制器**：处理 $\{\phi, \dot{\phi}\}$（2 维，通常用 PD）
-* **输出叠加**：$u_{total} = u_{balance} + u_{turn}$
+从 3.4.1 的矩阵结构分析，我们会发现：
 
-##### 3.4.3 调参指导
+$$a_{4,9} \approx 0, \quad a_{4,1} \approx 0$$
 
-基于矩阵元素的大小，初始化 $Q$ 矩阵的启发式规则：
+这表明**转向动力学** $(\phi, \dot{\phi})$ 与**平衡核心** $(s, \dot{s}, \theta_b, \dot{\theta}_b)$ 几乎正交（互不干扰）。
 
-$$
-q_i = \alpha \times \left( \sum_j |a_{*,i}| \right)^{\beta} + q_{base}
-$$
+**工程应用**：
 
-其中 $\alpha \approx 100 \sim 1000$，$\beta \approx 1 \sim 2$，$q_{base} \approx 1 \sim 10$。
+1. **平衡控制器**（6维 LQR）：处理 $\{s, \dot{s}, \theta_b, \dot{\theta}_b, \theta_l, \dot{\theta}_l\}$
+2. **转向控制器**（PD）：处理 $\{\phi, \dot{\phi}\}$：$T_{\mathrm{turn}} = k_p(\phi_{\mathrm{ref}} - \phi) + k_d(\dot{\phi}_{\mathrm{ref}} - \dot{\phi})$
+3. **叠加输出**：$u_{\mathrm{total}} = u_{\mathrm{balance}} + u_{\mathrm{turn}}$
 
-**权重比例指导**：
-* $q_{\theta_b} : q_s \approx 100:1$ 或更高（机体倾角优先）
-* $q_{\theta_l} : q_{\theta_b} \approx 1:10 \sim 1:100$（腿部次要）
-* $q_{\phi} \sim 1 \sim 10$（可用 PD 替代）
+**A、B 矩阵的参数化**：
 
-然后通过仿真验证和微调响应性能。
+由于虚拟腿长 $L(l_l, l_r)$ 是时变的，矩阵元素采用腿长的线性拟合函数：
 
-> **工程提示：中间变量 vs 最终执行者**
+$$a_{i,j}(l_l, l_r) = C_{i,j,1} \cdot l_l + C_{i,j,2} \cdot l_r + C_{i,j,3}, \quad b_{i,j}(l_l, l_r) = D_{i,j,1} \cdot l_l + D_{i,j,2} \cdot l_r + D_{i,j,3}$$
+
+其中系数 $C_{i,j,k}$ 和 $D_{i,j,k}$ 离线计算并存储。PC 端通过 `FuncLast_Get_K_FittingCoeffcient.m` 生成这些拟合系数。但这些系数并不在单片机中使用，仅在仿真中使用，在实际控制过程中AB矩阵只是中间变量。
+
+> **工程提示：离线-在线分工**
 >
-> 虽然理论上 $A, B$ 矩阵是随腿长变化的，但在最终的嵌入式控制代码（如 STM32）中，我们通常**不需要**实时计算 $A, B$ 矩阵。
->
-> * **中间变量**：$A, B$ 矩阵主要用于在 PC 端离线求解 Riccati 方程。
-> * **最终执行者**：我们直接将计算出的最优增益矩阵 $K$ 拟合为关于腿长的函数 $K(l_l, l_r)$。
-> * **下位机逻辑**：单片机直接代入腿长计算 $K$，跳过 $A, B$ 的计算环节，以节省算力。
->
-> 详见 **4. LQR 离散化与工程实现**。
+> * **PC 端（离线）**：建立动力学方程，求Jacobian得 $A, B$ 的符号表达式，应用小角度近似，生成拟合系数
+> * **PC 端（求解）**：基于各腿长的 $A, B$ 调用 `lqr()` 求解 Riccati 方程，得到 $K$ 矩阵
+> * **PC 端（拟合）**：对 $K$ 进行参数化拟合，生成关于腿长的多项式系数
+> * **下位机（嵌入式）**：直接使用拟合系数评估 $K(l_l, l_r)$，无需重复计算 Riccati 方程
 
-### 4. 矩阵分析的工程价值：调参指导与解耦
+### 4. LQR 离散化与工程实现
 
-上交文档中对 $A, B$ 矩阵稀疏结构的分析，其核心价值在于**指导控制器的参数整定**和**系统解耦**。通过观察矩阵元素，我们可以清晰地看到哪些状态变量是相互耦合的，哪些是相对独立的。
+#### 4.1 权重矩阵 $Q, R$ 的工程初始化
 
-#### 4.1 关键耦合项与 Q 矩阵调参策略
-
-在 $A$ 矩阵中，某些非零项揭示了系统的“敏感神经”。
-
-* **强耦合项分析**：
-  * $a_{2,9}$ (对应 $\theta_b \rightarrow \ddot{s}$)：表示**机体倾角**对**水平加速度**的影响。此项通常数值较大，意味着机体微小的倾斜都会导致剧烈的水平加速趋势。
-  * **调参指导**：这表明 $\theta_b$ 是维持平衡的关键状态。在设计 $Q$ 矩阵时，必须显著提高 $q_{\theta_b}$ (机体角度权重) 和 $q_{\dot{\theta}_b}$ (机体角速度权重) 的值。
-  * **物理意义**：赋予 $\theta_b$ 高权重，相当于告诉控制器：“宁可牺牲一点位置精度 ($s$)，也要优先把机体扶正 ($\theta_b$)”。
-
-* **弱耦合项分析**：
-  * $a_{2,5}$ (对应 $\theta_l \rightarrow \ddot{s}$)：表示**腿部摆角**对**水平加速度**的影响。相比于机体倾角，腿部摆动引起的重心变化较小，因此该项数值通常较小。
-  * **调参指导**：$q_{\theta_l}$ (腿部角度权重) 可以设置得相对较小，允许腿部在运动过程中有一定的自由度，不必像机体那样死死锁住。
-
-#### 4.2 转向与平衡的解耦 (Decoupling)
-
-这是矩阵分析带来的最大工程红利。观察 $A$ 矩阵的第 3 行（偏航角 $\phi$ 的动力学方程）：
-
-$$ \ddot{\phi} = a_{3,1}s + \dots + a_{3,3}\phi + \dots $$
-
-我们会发现，偏航角 $\phi$ 与倒立摆的核心状态（$s, \theta_b$）之间的耦合系数非常小，甚至接近于零。
-
-* **理论结论**：机器人的**转向运动 (Yaw)** 与**平衡运动 (Pitch/Linear)** 在动力学上几乎是正交的（互不干扰）。
-* **工程应用**：这意味着我们可以将复杂的 MIMO (多输入多输出) 系统拆解为两个简单的 SISO (单输入单输出) 系统：
-    1. **平衡控制器**：专注于调节 $s, \dot{s}, \theta_b, \dot{\theta}_b, \theta_l, \dot{\theta}_l$。忽略 $\phi$ 的影响。
-    2. **转向控制器**：专注于调节 $\phi, \dot{\phi}$。通常使用简单的 PD 控制即可。
-* **叠加控制**：最终的电机输出是两者的线性叠加：
-    $$ u_{total} = u_{balance} + u_{turn} $$
-    这种解耦策略极大地降低了参数调试的维度和难度。
-
-#### 4.3 模型验证 (Sanity Check)
-
-虽然不是重点，但矩阵结构也能用于快速排查建模错误：
-
-* $a_{2,1} \equiv 0$：验证了系统具有**平移不变性**（加速度与绝对位置无关）。若算出非零值，必是建模推导有误。
-* 对称性检查：左腿参数 ($a_{i,5}$) 与右腿参数 ($a_{i,7}$) 应当数值相近、符号符合物理逻辑。
-
-### 5. 控制器设计
-
-#### 4.1 LQR 控制器
+基于 3.4 节对矩阵元素的分析，$Q, R$ 矩阵的初始化应遵循以下启发式规则。
 
 LQR 控制器通过求解 Riccati 方程得到最优增益矩阵 $K$：
 $$ K = \text{lqr}(A, B, Q, R) $$
 
-权重矩阵设计如下：
-$$
-Q=diag\left(\begin{bmatrix}q_s & q_{\dot{s}} & q_\phi & q_{\dot\phi} & q_{\theta_l} & q_{\dot\theta_l} & q_{\theta_l} & q_{\dot\theta_l} & q_{\theta_b} & q_{\dot\theta_b}\end{bmatrix}\right)
-$$
+权重矩阵的定义和建议：
 
-$$
-R=diag\left(\begin{bmatrix}r_{T_{lw}} & r_{T_{lw}} & r_{T_{bl}} & r_{T_{bl}}\end{bmatrix}\right)
-$$
+$$Q = \text{diag}\left(\begin{bmatrix}q_s & q_{\dot{s}} & q_\phi & q_{\dot{\phi}} & q_{\theta_l} & q_{\dot{\theta}_l} & q_{\theta_l} & q_{\dot{\theta}_l} & q_{\theta_b} & q_{\dot{\theta}_b}\end{bmatrix}\right)$$
 
-同样地，增益矩阵 $K$ 也被拟合为关于腿长的函数：
-$$ K(l_l,l_r)=K_{K,1}l_l+K_{K,2}l_r+K_{K,3} $$
+$$R = \text{diag}\left(\begin{bmatrix}r_{T_w} & r_{T_w} & r_{T_b} & r_{T_b}\end{bmatrix}\right)$$
 
-#### 4.2 PID 控制器 (辅助)
+**权重初始值指导**（需通过仿真调试细化）：
 
-除了 LQR 主控制器外，还可以引入 PID 控制器用于辅助调节：
-$$
-u_{pid}=\begin{bmatrix}0 & 0 & T_{bl,l} & T_{bl,r}\end{bmatrix}^T
-$$
+| 状态变量 | 符号 | 启发式权重范围 | 物理理由 |
+| :--- | :---: | :---: | :--- |
+| 机体倾角 | $q_{\theta_b}$ | $1000 \sim 5000$ | 最高优先级 — 机体倾角失控导致系统崩溃 |
+| 机体角速度 | $q_{\dot{\theta}_b}$ | $100 \sim 500$ | 阻尼，防止过冲 |
+| 位置偏差 | $q_s$ | $100 \sim 500$ | 中等优先级 — 平衡次要于倾角 |
+| 速度约束 | $q_{\dot{s}}$ | $50 \sim 200$ | 平滑运动 |
+| 腿部倾角 | $q_{\theta_l}$ | $10 \sim 100$ | 低优先级 — 影响较弱 |
+| 腿部角速度 | $q_{\dot{\theta}_l}$ | $5 \sim 50$ | 允许腿部活动 |
+| 轮电机控制 | $r_{T_w}$ | $\sim 1$ | 基准值，根据电机功率限制调整 |
+| 髋关节控制 | $r_{T_b}$ | $0.1 \sim 1$ | 通常小于 $r_{T_w}$ |
 
-$$
-T_{bl,l}=k_{p,l}(\theta_{l,l,ref}-\theta_{l,l})+k_{d,l}(\dot\theta_{l,l,ref}-\dot\theta_{l,l})
-$$
+#### 4.3 K 矩阵的参数化拟合与嵌入式存储
 
-$$
-T_{bl,r}=k_{p,r}(\theta_{l,r,ref}-\theta_{l,r})+k_{d,r}(\dot\theta_{l,r,ref}-\dot\theta_{l,r})
-$$
+由于虚拟腿长 $L \in [0.08, 0.38]$ m 在运动中变化，最优增益 $K(l_l, l_r)$ 也随之变化。
 
-#### 4.3 最终输出
+**离线拟合流程**：
 
-$$
-u=u_{lqr}+u_{pid}
-$$
+1. 遍历腿长网格（间隔 0.01 m），计算 $A(l), B(l)$，求解 LQR 得 $K(l)$
+2. 用二元三次方程拟合
+3. 系数存储在下位机 Flash
+4. 运行时读腿长，代入计算 $K$
+
+> 参考 `FuncLast_Get_K_FittingCoeffcient.m` 生成拟合系数。
+
+#### 4.4 模型验证检查清单
+
+* [ ] $a_{2,1} \equiv 0$（平移不变性）
+* [ ] 左右对称（$a_{i,5} \approx a_{i,7}$）
+* [ ] 拟合误差 $< 5\%$
+* [ ] 闭环特征根全在左半平面
+* [ ] $K$ 量级合理（通常 $[-10, 10]$ 范围内）
 
 ---
 
@@ -333,10 +349,9 @@ $$
 
 在车身下位机中，我们需要实时计算雅可比矩阵。虽然理论上可以对正运动学公式求偏导，但由于涉及反三角函数，计算量巨大且不稳定。因此，工程上采用**速度约束法（隐式微分）**。
 
-**步骤 1：建立闭链几何约束方程**
+#### 步骤 1：建立闭链几何约束方程
 
-五连杆机构是一个闭链结构。对于左右两条腿链，其末端点 C 的坐标必须相等。
-代码中的约束方程 `equ1_1`：
+五连杆机构是一个闭链结构。对于左右两条腿链，其末端点 C 的坐标必须相等。代码中的约束方程 `equ1_1`：
 $$
 \begin{cases}
 x_B + l_2 \cos(\phi_2) = x_D + l_3 \cos(\phi_3) \\
@@ -344,7 +359,7 @@ y_B + l_2 \sin(\phi_2) = y_D + l_3 \sin(\phi_3)
 \end{cases}
 $$
 
-**步骤 2：对时间求导 (隐式微分)**
+#### 步骤 2：对时间求导 (隐式微分)
 
 直接对上述方程两边对时间 $t$ 求导。这一步只涉及基本的三角函数，完全没有反三角函数。
 $$
@@ -354,7 +369,7 @@ $$
 \end{cases}
 $$
 
-**步骤 3：求解与代入**
+#### 步骤 3：求解与代入
 
 解出中间变量 $\dot{\phi}_2, \dot{\phi}_3$，代入末端速度公式 $\dot{x}_C, \dot{y}_C$，最终整理得到雅可比矩阵 $\boldsymbol{J}$：
 
@@ -362,7 +377,7 @@ $$
 \begin{bmatrix} \dot{x}_C \\ \dot{y}_C \end{bmatrix} = \underbrace{\begin{bmatrix} J_{11} & J_{12} \\ J_{21} & J_{22} \end{bmatrix}}_{\boldsymbol{J}} \cdot \begin{bmatrix} \dot{\phi}_1 \\ \dot{\phi}_4 \end{bmatrix}
 $$
 
-**雅可比矩阵元素详解**
+#### 雅可比矩阵元素详解
 
 以 X 方向速度 $\dot{x}_C$ 为例，其推导过程如下：
 $$ \dot{x}_C = \dot{x}_B - l_2 \sin(\phi_2)\dot{\phi}_2 $$
