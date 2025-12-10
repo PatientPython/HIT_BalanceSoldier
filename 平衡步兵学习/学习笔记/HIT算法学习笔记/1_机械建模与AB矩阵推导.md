@@ -55,30 +55,15 @@
 
 ---
 
-## 三、虚拟模型控制 (VMC)：力的映射
-
-在 LQR 控制器计算出作用在**虚拟摆杆**上的期望力之后，我们需要将其转化为真实的电机力矩。
-
-### 2. 坐标与量纲变换
-
-LQR 输出的控制量是极坐标系下的推力 $F$ 和扭矩 $T_p$，而雅可比矩阵对应的是笛卡尔坐标系。因此需要进行变换：
-
-1. **量纲变换**：将扭矩 $T_p$ 转化为切向力 $F_{\tau} = T_p / L$。
-2. **旋转变换**：将径向力 $F$ 和切向力 $F_{\tau}$ 投影到全局直角坐标系 $(F_x, F_y)$。
-
-最终的力矩映射公式为：
-$$
-\begin{bmatrix} T_1 \\ T_2 \end{bmatrix} = \boldsymbol{J}^T(\boldsymbol{q}) \cdot \boldsymbol{R}(\theta) \cdot \begin{bmatrix} T_p/L \\ F \end{bmatrix}
-$$
-
-> 详细的 VMC 实现代码见 `BalanceSoldier_VMC.m`。
-
----
-
-## 四、LQR 动力学建模与 AB 矩阵推导
+## 三、LQR 动力学建模与 AB 矩阵推导
 
 *本部分基于 MATLAB 符号计算工具箱，对应 `BalanceSoldier_LQR_ABMatrix.m` 脚本。*
-*在此阶段，我们已经**完全忽略**了五连杆的内部结构，将其视为一个**具备可变长度和转动惯量的刚性摆杆**。*
+
+**核心观点澄清**：
+
+* 此处的 $A, B$ 矩阵用于描述**系统动力学演化**（即下一时刻状态如何变化）。
+* 它们通常在 PC 端**离线计算**，通过对动力学方程进行**显式求导**（符号微分）得到。
+* 下位机不进行求导运算，而是直接使用离线拟合好的函数或查表。
 
 ### 1. 变量与参数定义
 
@@ -112,126 +97,199 @@ $$ u = \begin{bmatrix} T_{wl} & T_{wr} & T_{bl} & T_{br} \end{bmatrix}^T $$
 
 系统的非线性方程 $\dot{X} = f(X, u)$ 极其复杂。为了使用 LQR 控制，我们需要在**直立静止平衡点** ($X=0, u=0$) 处进行线性化。
 
-**理论背景：雅可比矩阵的几何与代数本质**
-
-计算雅可比矩阵的过程，本质上是求解多元函数的全微分。
-
-* **几何视角（切平面近似）**：
-    非线性系统 $\dot{X} = f(X, u)$ 在高维状态空间中表现为一个弯曲的流形（曲面）。线性化操作的几何意义在于：在特定的工作点（平衡点），利用一个**切平面（超平面）**来局部近似该曲面。雅可比矩阵 $A$ 和 $B$ 即构成了该切平面的梯度（斜率）。
-
-* **代数视角（泰勒展开）**：
-    这对应于多元泰勒级数的一阶展开。对于工作点 $(X_0, u_0)$：
-    $$ \dot{X} \approx f(X_0, u_0) + \frac{\partial f}{\partial X}\bigg|_{0} (X - X_0) + \frac{\partial f}{\partial u}\bigg|_{0} (u - u_0) $$
-    线性化即忽略高阶项（$O(\Delta^2)$），仅保留一阶线性项。由于我们在平衡点展开，且 $f(X_0, u_0) = 0$，常数项消失。
-
-#### 关键释疑：平衡点输入 $u_0$ 为何为零？
-
-在动力学建模中，我们选取直立静止状态作为线性化的工作点 $(X_0, u_0)$，并设定 $X_0=0, u_0=0$。这基于以下理想化物理前提：
-
-1. **几何对齐与力矩平衡**：
-    在理想的直立状态（$\theta=0$）下，机器人的质心（COM）、髋关节与轮轴处于同一垂直线上。此时重力矢量的作用线穿过旋转轴，**力臂为零**，因此重力不产生倾倒力矩。既然没有重力力矩需要抵消，电机所需的平衡力矩 $u_0$ 自然为零。
-
-2. **坐标系定义的相对性**：
-    位移 $s$ 是相对坐标。动力学特性（$F=ma$）仅与加速度和速度有关，具有空间平移不变性。为简化数学表达，我们人为定义平衡点位置为坐标原点 ($s_0=0$)。
-
-3. **结构对称性假设**：
-    模型假设机器人结构完全对称。若存在质心偏置（如电池重心靠后），则直立时确实需要恒定的偏置力矩 ($u_{bias} \neq 0$) 来维持平衡。但在推导通用的 $A, B$ 矩阵时，通常忽略此常数项，将其视为干扰在闭环控制中消除。
-
 利用 MATLAB 的 `jacobian` 函数求解：
 $$ A = \frac{\partial f}{\partial X}\bigg|_{0}, \quad B = \frac{\partial f}{\partial u}\bigg|_{0} $$
 
-最终得到线性状态空间方程：
-$$ \dot{X} = A X + B u $$
+最终得到线性状态空间方程 $\dot{X} = A X + B u$。
 
-虽然在数学上，最直观的方法是先求出正运动学的解析解，即末端位置 $X$ 关于关节角度 $q$ 的函数 $X = f(q)$，然后直接求偏导 $J_{ij} = \frac{\partial x_i}{\partial q_j}$。但这种显式求导在现实运算中计算量较大。
+#### 3.1 A 矩阵结构与物理含义
 
-参考 `BalanceSoldier_5LianGan.m` 中的正运动学解算，为了得到虚拟摆杆的坐标，我们需要先解出膝关节角度 $\phi_2$。根据五连杆的几何关系，这通常涉及解一个形如 $A\sin x + B\cos x = C$ 的方程（万能公式法），其通解形式为：
+$$
+A=\begin{bmatrix}
+0&1&0&0&0&0&0&0&0&0 \\
+0&0&0&0&a_{2,5}&0&a_{2,7}&0&a_{2,9}&0 \\
+0&0&0&1&0&0&0&0&0&0 \\
+0&0&0&0&a_{4,5}&0&a_{4,7}&0&a_{4,9}&0 \\
+0&0&0&0&0&1&0&0&0&0 \\
+0&0&0&0&a_{6,5}&0&a_{6,7}&0&a_{6,9}&0 \\
+0&0&0&0&0&0&0&1&0&0 \\
+0&0&0&0&a_{8,5}&0&a_{8,7}&0&a_{8,9}&0 \\
+0&0&0&0&0&0&0&0&0&1 \\
+0&0&0&0&a_{10,5}&0&a_{10,7}&0&a_{10,9}&0 \\
+\end{bmatrix}
+$$
 
-$$ \phi_2 = 2 \arctan\left( \frac{B \pm \sqrt{A^2 + B^2 - C^2}}{A + C} \right) $$
+* **第 1 行** ($\dot{s}$ 的导数)：$[0, 1, 0, \dots]$。表示 $\frac{d}{dt}(s) = \dot{s}$，这是运动学定义，恒成立。
+* **第 2 行** ($\ddot{s}$ 的方程)：
+  * $a_{2,1}=0$：加速度与位移 $s$ 无关（物理定律的空间平移不变性）。
+  * $a_{2,2}=0$：忽略了空气阻力，认为加速度与速度 $\dot{s}$ 无关。
+  * $a_{2,5}, a_{2,7}, a_{2,9} \neq 0$：**耦合项**。腿部摆角 ($\theta_l$) 和机体倾角 ($\theta_b$) 会改变系统重心位置，通过重力分量产生水平加速度。这体现了倒立摆系统的本质——**欠驱动与耦合**。
 
-其中 $A, B, C$ 均是主动关节角度 $\phi_1, \phi_4$ 的复杂三角函数组合。
+#### 3.2 B 矩阵结构
 
-若要计算雅可比矩阵，就需要对上述带有 $\arctan$ 和 $\sqrt{}$ 的式子求导。
+$$
+B=\begin{bmatrix}
+0&0&0&0 \\
+b_{2,1}&b_{2,2}&b_{2,3}&b_{2,4} \\
+0&0&0&0 \\
+b_{4,1}&b_{4,2}&b_{4,3}&b_{4,4} \\
+0&0&0&0 \\
+b_{6,1}&b_{6,2}&b_{6,3}&b_{6,4} \\
+0&0&0&0 \\
+b_{8,1}&b_{8,2}&b_{8,3}&b_{8,4} \\
+0&0&0&0 \\
+b_{10,1}&b_{10,2}&b_{10,3}&b_{10,4} \\
+\end{bmatrix}
+$$
 
-* **反三角函数求导**：$\frac{d}{dx}\arctan(u) = \frac{u'}{1+u^2}$
-* **根号求导**：$\frac{d}{dx}\sqrt{u} = \frac{u'}{2\sqrt{u}}$
+#### 3.3 矩阵元素计算公式
 
-这在工程实现中会带来严重问题：
+矩阵中的元素 $a_{i,j}$ 和 $b_{i,j}$ 是通过对角加速度求偏导得到的：
 
-1. **符号膨胀**：导数项极其复杂，包含多层嵌套的分式，经过化简后表达式长度可能达到数千字符。
-2. **奇点问题**：当根号内接近 0 或分母接近 0 时（对应机构奇异位形），反三角函数的导数趋近无穷，导致数值计算极不稳定。
-3. **计算效率**：实时控制中难以负担如此复杂的非线性函数计算。
+$$
+a_{i,j}=\left\{\begin{array}{l}\frac{R_w}{2}\left(\frac{\partial\ddot\theta_{w,l}}{\partial{x}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{x}_j}\right) & (i=2) \\
+\frac{R_w}{2R_l}\left(-\frac{\partial\ddot\theta_{w,l}}{\partial{x}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{x}_j}\right)-\frac{l_l}{2R_l}\frac{\partial\ddot\theta_{l,l}}{\partial{x}_j}+\frac{l_r}{2R_l}\frac{\partial\ddot\theta_{l,r}}{\partial{x}_j} & (i=4) \\
+\frac{\partial\dot{x}_i}{\partial{x}_j} & (i=6,8,10)\end{array}\right.
+$$
 
-#### 隐式微分 (Implicit Differentiation)
+$$
+b_{i,j}=\left\{\begin{array}{l}\frac{R_w}{2}\left(\frac{\partial\ddot\theta_{w,l}}{\partial{u}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{u}_j}\right) & (i=2) \\
+\frac{R_w}{2R_l}\left(-\frac{\partial\ddot\theta_{w,l}}{\partial{u}_j}+\frac{\partial\ddot\theta_{w,r}}{\partial{u}_j}\right)-\frac{l_l}{2R_l}\frac{\partial\ddot\theta_{l,l}}{\partial{u}_j}+\frac{l_r}{2R_l}\frac{\partial\ddot\theta_{l,r}}{\partial{u}_j} & (i=4) \\
+\frac{\partial\dot{x}_i}{\partial{u}_j} & (i=6,8,10)\end{array}\right.
+$$
 
-为了避免上述问题，工程上采用**速度约束法**。我们不直接对“位置”求导，而是对“几何约束方程”求导。这种方法利用了隐函数求导的原理，将非线性求导转化为线性方程组求解。
+> **注意**：由于虚拟腿长 $L$ 是变化的，因此 $A, B$ 矩阵也是变化的。在工程实现中，我们将矩阵元素拟合为关于腿长的线性函数：
+> $$ A(l_l,l_r)=K_{A,1}l_l+K_{A,2}l_r+K_{A,3} $$
+> $$ B(l_l,l_r)=K_{B,1}l_l+K_{B,2}l_r+K_{B,3} $$
+
+### 4. 控制器设计
+
+#### 4.1 LQR 控制器
+
+LQR 控制器通过求解 Riccati 方程得到最优增益矩阵 $K$：
+$$ K = \text{lqr}(A, B, Q, R) $$
+
+权重矩阵设计如下：
+$$
+Q=diag\left(\begin{bmatrix}q_s & q_{\dot{s}} & q_\phi & q_{\dot\phi} & q_{\theta_l} & q_{\dot\theta_l} & q_{\theta_l} & q_{\dot\theta_l} & q_{\theta_b} & q_{\dot\theta_b}\end{bmatrix}\right)
+$$
+
+$$
+R=diag\left(\begin{bmatrix}r_{T_{lw}} & r_{T_{lw}} & r_{T_{bl}} & r_{T_{bl}}\end{bmatrix}\right)
+$$
+
+同样地，增益矩阵 $K$ 也被拟合为关于腿长的函数：
+$$ K(l_l,l_r)=K_{K,1}l_l+K_{K,2}l_r+K_{K,3} $$
+
+#### 4.2 PID 控制器 (辅助)
+
+除了 LQR 主控制器外，还引入 PID 控制器用于辅助调节：
+$$
+u_{pid}=\begin{bmatrix}0 & 0 & T_{bl,l} & T_{bl,r}\end{bmatrix}^T
+$$
+
+$$
+T_{bl,l}=k_{p,l}(\theta_{l,l,ref}-\theta_{l,l})+k_{d,l}(\dot\theta_{l,l,ref}-\dot\theta_{l,l})
+$$
+
+$$
+T_{bl,r}=k_{p,r}(\theta_{l,r,ref}-\theta_{l,r})+k_{d,r}(\dot\theta_{l,r,ref}-\dot\theta_{l,r})
+$$
+
+#### 4.3 最终输出
+
+$$
+u=u_{lqr}+u_{pid}
+$$
+
+---
+
+## 四、虚拟模型控制 (VMC)：力的映射
+
+在 LQR 控制器计算出作用在**虚拟摆杆**上的期望力之后，我们需要将其转化为真实的电机力矩。这一步的核心是**雅可比矩阵 (Jacobian Matrix)**。
+
+### 1. 雅可比矩阵的工程求解：隐式微分法
+
+在车身下位机中，我们需要实时计算雅可比矩阵。虽然理论上可以对正运动学公式求偏导，但由于涉及反三角函数，计算量巨大且不稳定。因此，工程上采用**速度约束法（隐式微分）**。
 
 **步骤 1：建立闭链几何约束方程**
 
-五连杆机构是一个闭链结构。对于左右两条腿链（基座$\to$主动臂$\to$从动臂$\to$末端），其末端点（或中间连接点）的坐标必须相等。
-在 `BalanceSoldier_VMC.m` 中，我们利用了 **B点（左膝）** 和 **D点（右膝）** 通过连杆连接到同一点 **C点（末端）** 的几何关系。
-
+五连杆机构是一个闭链结构。对于左右两条腿链，其末端点 C 的坐标必须相等。
 代码中的约束方程 `equ1_1`：
-
-```matlab
-equ1_1 = [ ...
-    xB0 + l_2*cos(phi_2) == xD0 + l_3*cos(phi_3), ...
-    yB0 + l_2*sin(phi_2) == yD0 + l_3*sin(phi_3), ...
-];
-```
-
-**数学表达**：
 $$
 \begin{cases}
 x_B + l_2 \cos(\phi_2) = x_D + l_3 \cos(\phi_3) \\
 y_B + l_2 \sin(\phi_2) = y_D + l_3 \sin(\phi_3)
 \end{cases}
 $$
-其中 $(x_B, y_B)$ 和 $(x_D, y_D)$ 是主动臂末端坐标，仅由 $\phi_1, \phi_4$ 决定。
 
 **步骤 2：对时间求导 (隐式微分)**
 
-直接对上述方程两边对时间 $t$ 求导。注意 $\frac{d}{dt}\cos(\phi(t)) = -\sin(\phi)\dot{\phi}$。这一步只涉及基本的三角函数，完全没有反三角函数。
-
-代码操作：`equ2_7 = diff(equ1_1, t);`
-
-**数学表达**：
+直接对上述方程两边对时间 $t$ 求导。这一步只涉及基本的三角函数，完全没有反三角函数。
 $$
 \begin{cases}
 \dot{x}_B - l_2 \sin(\phi_2)\dot{\phi}_2 = \dot{x}_D - l_3 \sin(\phi_3)\dot{\phi}_3 \\
 \dot{y}_B + l_2 \cos(\phi_2)\dot{\phi}_2 = \dot{y}_D + l_3 \cos(\phi_3)\dot{\phi}_3
 \end{cases}
 $$
-这是一个关于未知数 $\dot{\phi}_2, \dot{\phi}_3$ 的**线性方程组**。
 
-**步骤 3：求解被动关节角速度**
+**步骤 3：求解与代入**
 
-代码操作：`[phi_dot_2, phi_dot_3] = solve(equ2_7, ...)`
+解出中间变量 $\dot{\phi}_2, \dot{\phi}_3$，代入末端速度公式 $\dot{x}_C, \dot{y}_C$，最终整理得到雅可比矩阵 $\boldsymbol{J}$：
 
-我们可以很容易地解出 $\dot{\phi}_2$ 和 $\dot{\phi}_3$ 关于主动关节速度 $\dot{\phi}_1, \dot{\phi}_4$ 的线性表达式：
-$$ \dot{\phi}_2 = k_1 \dot{\phi}_1 + k_2 \dot{\phi}_4 $$
+$$
+\begin{bmatrix} \dot{x}_C \\ \dot{y}_C \end{bmatrix} = \underbrace{\begin{bmatrix} J_{11} & J_{12} \\ J_{21} & J_{22} \end{bmatrix}}_{\boldsymbol{J}} \cdot \begin{bmatrix} \dot{\phi}_1 \\ \dot{\phi}_4 \end{bmatrix}
+$$
 
-**步骤 4：代入末端速度公式**
+**雅可比矩阵元素详解**
 
-末端 C 点的坐标公式为：
-$$ x_C = x_B + l_2 \cos(\phi_2) $$
-对其求导：
+以 X 方向速度 $\dot{x}_C$ 为例，其推导过程如下：
 $$ \dot{x}_C = \dot{x}_B - l_2 \sin(\phi_2)\dot{\phi}_2 $$
-将步骤 3 得到的 $\dot{\phi}_2$ 代入，即可得到 $\dot{x}_C$ 关于 $\dot{\phi}_1, \dot{\phi}_4$ 的表达式。
+将 $\dot{x}_B = -l_1 \sin(\phi_1)\dot{\phi}_1$ 和 $\dot{\phi}_2 = k_{21}\dot{\phi}_1 + k_{24}\dot{\phi}_4$ 代入：
+$$
+\begin{aligned}
+\dot{x}_C &= \underbrace{(-l_1 \sin\phi_1)\dot{\phi}_1}_{\dot{x}_B} - l_2 \sin\phi_2 \underbrace{(k_{21}\dot{\phi}_1 + k_{24}\dot{\phi}_4)}_{\dot{\phi}_2} \\
+&= (-l_1 \sin\phi_1 - l_2 \sin\phi_2 \cdot k_{21}) \cdot \dot{\phi}_1 + (-l_2 \sin\phi_2 \cdot k_{24}) \cdot \dot{\phi}_4
+\end{aligned}
+$$
+由此可得第一行元素：
 
-代码操作：
+* $J_{11} = -l_1 \sin\phi_1 - l_2 k_{21} \sin\phi_2$
+* $J_{12} = -l_2 k_{24} \sin\phi_2$
 
-```matlab
-xC_dot = diff(xC, t);
-xC_dot = subs(xC_dot, diff(phi_2,t), phi_dot_2);
-```
+同理，对于 Y 方向速度 $\dot{y}_C$，代入 $\dot{y}_B$ 和 $\dot{\phi}_2$ 可得第二行元素：
+$$
+\begin{aligned}
+\dot{y}_C &= \underbrace{(l_1 \cos\phi_1)\dot{\phi}_1}_{\dot{y}_B} + l_2 \cos\phi_2 \underbrace{(k_{21}\dot{\phi}_1 + k_{24}\dot{\phi}_4)}_{\dot{\phi}_2} \\
+&= (l_1 \cos\phi_1 + l_2 \cos\phi_2 \cdot k_{21}) \cdot \dot{\phi}_1 + (l_2 \cos\phi_2 \cdot k_{24}) \cdot \dot{\phi}_4
+\end{aligned}
+$$
 
-**步骤 5：提取雅可比矩阵**
+* $J_{21} = l_1 \cos\phi_1 + l_2 k_{21} \cos\phi_2$
+* $J_{22} = l_2 k_{24} \cos\phi_2$
 
-整理得到 $\dot{\boldsymbol{x}} = \boldsymbol{J} \dot{\boldsymbol{q}}$。
+### 2. 虚功原理与力矩映射
 
-代码操作：`J = jacobian(x_dot, q_dot);`
+我们求出了速度关系的 $\boldsymbol{J}$，但我们需要的是力矩关系。根据**虚功原理 (Principle of Virtual Work)**：
+$$ \text{输入功率} = \text{输出功率} \implies \boldsymbol{\tau}^T \cdot \dot{\boldsymbol{q}} = \boldsymbol{F}^T \cdot \boldsymbol{v} $$
+代入 $\boldsymbol{v} = \boldsymbol{J}\dot{\boldsymbol{q}}$，可得：
+$$ \boldsymbol{\tau}^T \cdot \dot{\boldsymbol{q}} = \boldsymbol{F}^T \cdot (\boldsymbol{J} \cdot \dot{\boldsymbol{q}}) $$
+$$ \boldsymbol{\tau}^T = \boldsymbol{F}^T \cdot \boldsymbol{J} $$
+两边转置：
+$$ \boldsymbol{\tau} = \boldsymbol{J}^T \cdot \boldsymbol{F} $$
 
-> **总结**：这种方法巧妙地绕过了复杂的反三角函数求导，是计算闭链机构雅可比矩阵的标准工程方法。它不仅计算速度快，而且数值稳定性更好。
+这就是为什么公式中会出现 $\boldsymbol{J}^T$（转置）。
 
-此 $A, B$ 矩阵即为 LQR 算法 $K = \text{lqr}(A, B, Q, R)$ 的输入。
+### 3. 坐标与量纲变换
+
+LQR 输出的控制量是极坐标系下的推力 $F$ 和扭矩 $T_p$，而雅可比矩阵对应的是笛卡尔坐标系。因此需要进行变换：
+
+1. **量纲变换**：将扭矩 $T_p$ 转化为切向力 $F_{\tau} = T_p / L$。
+2. **旋转变换**：将径向力 $F$ 和切向力 $F_{\tau}$ 投影到全局直角坐标系 $(F_x, F_y)$。
+
+最终的力矩映射公式为：
+$$
+\begin{bmatrix} T_1 \\ T_2 \end{bmatrix} = \boldsymbol{J}^T(\boldsymbol{q}) \cdot \boldsymbol{R}(\theta) \cdot \begin{bmatrix} T_p/L \\ F \end{bmatrix}
+$$
+
+> 详细的 VMC 实现代码见 `BalanceSoldier_VMC.m`。
